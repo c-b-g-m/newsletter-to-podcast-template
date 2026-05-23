@@ -1,0 +1,16 @@
+# User config — not committed; copy config.example.yml to make this
+config.yml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+*.swp

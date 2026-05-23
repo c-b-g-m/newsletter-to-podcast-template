@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Your Weekly Digest</title>
+    <link>https://your-podcast-feed.netlify.app</link>
+    <atom:link href="https://your-podcast-feed.netlify.app/index.xml" rel="self" type="application/rss+xml"/>
+    <description>Weekly audio digest of newsletters you actually want to read.</description>
+    <language>en-us</language>
+    <copyright>Your Name</copyright>
+    <managingEditor>you@example.com (Your Name)</managingEditor>
+    <generator>n8n + Anthropic + ElevenLabs</generator>
+    <itunes:author>Your Name</itunes:author>
+    <itunes:summary>Weekly audio digest of newsletters you actually want to read.</itunes:summary>
+    <itunes:owner>
+      <itunes:name>Your Name</itunes:name>
+      <itunes:email>you@example.com</itunes:email>
+    </itunes:owner>
+    <itunes:image href="https://your-podcast-feed.netlify.app/cover.png"/>
+    <itunes:category text="Technology"/>
+    <itunes:explicit>false</itunes:explicit>
+    <itunes:type>episodic</itunes:type>
+    <image>
+      <url>https://your-podcast-feed.netlify.app/cover.png</url>
+      <title>Your Weekly Digest</title>
+      <link>https://your-podcast-feed.netlify.app</link>
+    </image>
+    <!-- Episodes get inserted here automatically by build_feed.py via the GHA workflow.
+         Don't edit this file manually — edit feed_config.py and let the workflow regenerate. -->
+  </channel>
+</rss>

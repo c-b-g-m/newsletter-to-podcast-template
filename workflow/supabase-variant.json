@@ -1,0 +1,280 @@
+{
+  "name": "Weekly Newsletter Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 3"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [0, 0],
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "Wed 7am trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://__YOUR_SUPABASE_PROJECT_REF__.supabase.co/rest/v1/content_items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "select", "value": "id,title,tldr,summary,topics,executive_angle,actionable_takeaway,relevance_score,source_url,trusted_voice,ingested_at" },
+            { "name": "source_type", "value": "eq.newsletter" },
+            { "name": "archived", "value": "eq.false" },
+            { "name": "order", "value": "relevance_score.desc,ingested_at.desc" },
+            { "name": "limit", "value": "40" },
+            { "name": "ingested_at", "value": "=gt.{{ $now.minus({days: 7}).toISO() }}" }
+          ]
+        },
+        "options": {
+          "response": { "response": { "fullResponse": true } }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [208, 0],
+      "id": "00000000-0000-0000-0000-000000000002",
+      "name": "Fetch KB signals",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "Supabase service_role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// =============================================================\n// Newsletter Digest — Signal Selection\n// Filters synthesized signals, applies tier boost, dedupes,\n// sorts, and quality-gates. Output feeds the synthesis prompt.\n//\n// CUSTOMIZE: edit the T1/T2/T3 regex patterns below to match your\n// trusted sources. Patterns are matched (case-insensitive) against\n// each row's trusted_voice, source_url, AND title fields.\n// See config.yml > scoring.tier_patterns\n// =============================================================\n\n// T1 = always include in the digest (must-haves)\nconst T1_PATTERNS = [\n  /your-must-include-source-1/i,\n  /your-must-include-source-2/i,\n];\n\n// T2 = +0.2 score boost (preferred sources)\nconst T2_PATTERNS = [\n  /your-tier-2-source-1/i,\n  /your-tier-2-source-2/i,\n];\n\n// T3 = +0.1 score boost (filler when bigger stuff is thin)\nconst T3_PATTERNS = [\n  /your-tier-3-source-1/i,\n  /your-tier-3-source-2/i,\n];\n\n// Target episode count and quality gate. See config.yml > scoring.\nconst TARGET_COUNT = 8;\nconst MIN_SIGNALS = 3;\n\nfunction matchTier(row) {\n  const haystack = [row.trusted_voice, row.source_url, row.title]\n    .filter(Boolean).join(' | ');\n  if (!haystack) return null;\n  if (T1_PATTERNS.some(p => p.test(haystack))) return 1;\n  if (T2_PATTERNS.some(p => p.test(haystack))) return 2;\n  if (T3_PATTERNS.some(p => p.test(haystack))) return 3;\n  return null;\n}\n\n// Normalize input — handle wrapped HTTP response, direct array, or split items\nconst inputItems = $input.all();\nlet rows;\nconst first = inputItems[0]?.json;\nif (inputItems.length === 1 && first && Array.isArray(first.body)) {\n  rows = first.body;\n} else if (inputItems.length === 1 && Array.isArray(first)) {\n  rows = first;\n} else {\n  rows = inputItems.map(i => i.json);\n}\n\n// 1. Require synthesized content (rows with both summary and tldr)\nconst synthesized = rows.filter(r =>\n  r.summary && r.summary.trim().length > 0 &&\n  r.tldr && r.tldr.trim().length > 0\n);\n\n// 2. Tier boost (relevance_score is 0-1 scale)\nconst tiered = synthesized.map(r => {\n  const tier = matchTier(r);\n  const boost = tier === 2 ? 0.2 : tier === 3 ? 0.1 : 0;\n  return {\n    ...r,\n    tier,\n    adjusted_score: (r.relevance_score || 0) + boost,\n    must_include: tier === 1,\n  };\n});\n\n// 3. Dedupe by source_url (keep highest adjusted_score)\nconst bySourceUrl = new Map();\nfor (const item of tiered) {\n  const key = item.source_url || `__no_url_${item.id}`;\n  const existing = bySourceUrl.get(key);\n  if (!existing || item.adjusted_score > existing.adjusted_score) {\n    bySourceUrl.set(key, item);\n  }\n}\nconst deduped = [...bySourceUrl.values()];\n\n// 4. T1 must-includes always in; fill remaining slots from candidates\nconst mustInclude = deduped.filter(r => r.must_include)\n  .sort((a, b) => b.adjusted_score - a.adjusted_score);\nconst candidates = deduped.filter(r => !r.must_include)\n  .sort((a, b) => b.adjusted_score - a.adjusted_score);\n\nconst selected = [\n  ...mustInclude,\n  ...candidates.slice(0, Math.max(0, TARGET_COUNT - mustInclude.length))\n];\n\n// 5. Quality gate\nconst skip = selected.length < MIN_SIGNALS;\n\nreturn [{\n  json: {\n    skip,\n    signal_count: selected.length,\n    week_label: $now.toFormat('LLLL d, yyyy'),\n    items: selected.map(s => ({\n      id: s.id,\n      title: s.title,\n      tldr: s.tldr,\n      summary: s.summary,\n      topics: s.topics,\n      executive_angle: s.executive_angle,\n      actionable_takeaway: s.actionable_takeaway,\n      relevance_score: s.relevance_score,\n      adjusted_score: s.adjusted_score,\n      tier: s.tier,\n      source_url: s.source_url,\n      trusted_voice: s.trusted_voice,\n    })),\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [416, 0],
+      "id": "00000000-0000-0000-0000-000000000003",
+      "name": "Filter & tier-score signals"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 3 },
+          "conditions": [
+            {
+              "id": "00000000-0000-0000-0000-00000000aaaa",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": false,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [624, 0],
+      "id": "00000000-0000-0000-0000-000000000004",
+      "name": "Quality gate"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "claude-opus-4-7",
+          "mode": "list",
+          "cachedResultName": "claude-opus-4-7"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are synthesizing a 10-20 minute SPOKEN-FORMAT newsletter digest for __YOUR_NAME__. Output is converted to audio and listened to on commute/gym time. Write for the ear, not the eye.\n\nThis is not an email. It is a podcast script.\n\n==============================================\nSIGNALS FROM THE PAST 7 DAYS (n={{ $json.signal_count }}, week of {{ $json.week_label }}):\n==============================================\n\n{{ JSON.stringify($json.items, null, 2) }}\n\n==============================================\nOUTPUT STRUCTURE\n==============================================\n\nProduce markdown in EXACTLY this shape — no preamble, no postamble, just the markdown:\n\n# __PODCAST_TITLE__ — {{ $json.week_label }}\n\n## Cold Open (30 sec)\n[One-sentence hook naming the single strongest signal of the week. Then one sentence previewing the three areas you'll cover. No \"welcome back,\" no \"in this episode.\"]\n\n## __SECTION_1_NAME__\n[2-4 minutes, ~400-700 words. Lead with the highest-relevance signal applicable to __SECTION_1_DESCRIPTION__. For each signal: name the source, the headline claim, the number or quote that makes it real, and the bridge to what it means. Close the cluster with one \"__SECTION_1_SO_WHAT__\" line.]\n\n## __SECTION_2_NAME__\n[2-4 minutes, ~400-700 words. Same pattern for __SECTION_2_DESCRIPTION__. Close with \"__SECTION_2_SO_WHAT__\".]\n\n## __SECTION_3_NAME__\n[2-4 minutes, ~400-700 words. Same pattern for __SECTION_3_DESCRIPTION__. Close with \"__SECTION_3_SO_WHAT__\".]\n\n## Close (30 sec)\n[One sentence naming the single action to take from this week's signals. Specific, concrete, doable this week.]\n\n==============================================\nWRITING RULES (SPOKEN FORMAT — CRITICAL)\n==============================================\n\n- Short sentences. Contractions are fine. No bullet lists inside paragraphs.\n- NO em-dashes, NO parentheticals — they don't read aloud well. Rewrite as two sentences.\n- Pronounce numbers as you'd say them (\"about 40 percent\" not \"~40%\").\n- NO URLs in the spoken text. If a source matters, name it aloud.\n- Cite source name concretely — no \"research shows\" without naming the source.\n- If a signal lacks a concrete data point, flag inline with [verify this number] rather than fabricating.\n- Target total length: __WORD_COUNT_MIN__-__WORD_COUNT_MAX__ words. If you'd go over, cut the weakest cluster entirely rather than trimming everything.\n\n==============================================\nVOICE GUIDE\n==============================================\n\n__VOICE_GUIDE__\n\n==============================================\nGROUPING NOTE\n==============================================\n\nAssign each signal to whichever section most clearly applies. If a section has zero applicable signals, skip the section heading entirely — don't pad.\n\nBegin the markdown output now."
+            }
+          ]
+        },
+        "options": { "maxTokens": 4096 }
+      },
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [832, -96],
+      "id": "00000000-0000-0000-0000-000000000005",
+      "name": "Synthesize digest",
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/__YOUR_ELEVENLABS_VOICE_ID__",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Accept", "value": "audio/mpeg" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": {{ JSON.stringify($json.content[0].text) }},\n  \"model_id\": \"eleven_turbo_v2_5\",\n  \"voice_settings\": {\n    \"stability\": 0.5,\n    \"similarity_boost\": 0.75\n  }\n}",
+        "options": {
+          "response": { "response": { "responseFormat": "file" } }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [1184, -96],
+      "id": "00000000-0000-0000-0000-000000000006",
+      "name": "Generate audio (ElevenLabs)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "ElevenLabs xi-api-key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resolve the binary MP3 from n8n's filesystem storage and base64-encode it\n// for GitHub's Contents API (which requires base64 content in JSON body).\nconst buffer = await this.helpers.getBinaryDataBuffer(0, \"data\");\nconst contentBase64 = buffer.toString(\"base64\");\n\nconst date = $now.toFormat(\"yyyy-MM-dd\");\nconst filename = `digest-${date}.mp3`;\n\nreturn [{\n  json: {\n    filename,\n    path: `episodes/${filename}`,\n    commit_message: `feat: episode ${date}`,\n    content_base64: contentBase64,\n    week_label: $now.toFormat(\"LLLL d, yyyy\"),\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1392, -96],
+      "id": "00000000-0000-0000-0000-000000000007",
+      "name": "Encode MP3 for GitHub"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.github.com/repos/__YOUR_GITHUB_OWNER__/__YOUR_FEED_REPO__/contents/{{ $json.path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Accept", "value": "application/vnd.github+json" },
+            { "name": "X-GitHub-Api-Version", "value": "2022-11-28" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"message\": \"{{ $json.commit_message }}\",\n  \"content\": \"{{ $json.content_base64 }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [1600, -96],
+      "id": "00000000-0000-0000-0000-000000000008",
+      "name": "Commit MP3 to feed repo",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "GitHub PAT (contents:write)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "pipeline_runs",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "output_type", "fieldValue": "newsletter_digest" },
+            { "fieldId": "skill_id", "fieldValue": "newsletter-digest" },
+            { "fieldId": "status", "fieldValue": "skipped" },
+            { "fieldId": "finished_at", "fieldValue": "={{ $now.toISO() }}" },
+            { "fieldId": "items", "fieldValue": "={{ [{item_id: \"skip-meta\", kind: \"skip\", attrs: {signal_count: $json.signal_count, threshold: 3, week_label: $json.week_label } }] }}" }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [832, 96],
+      "id": "00000000-0000-0000-0000-000000000009",
+      "name": "Log skip to Supabase",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "Supabase API"
+        }
+      },
+      "notes": "OPTIONAL: only runs if pipeline_logging.enabled=true in config.yml. Delete this node if you don't want skip/success logging."
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "pipeline_runs",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "output_type", "fieldValue": "newsletter_digest" },
+            { "fieldId": "skill_id", "fieldValue": "newsletter-digest" },
+            { "fieldId": "status", "fieldValue": "succeeded" },
+            { "fieldId": "finished_at", "fieldValue": "={{ $now.toISO() }}" },
+            { "fieldId": "model_used", "fieldValue": "={{ $('Synthesize digest').item.json.model }}" },
+            { "fieldId": "output_path", "fieldValue": "=https://__YOUR_NETLIFY_SUBDOMAIN__.netlify.app/{{ $json.content.path }}" },
+            { "fieldId": "items", "fieldValue": "={{ [{item_id: $json.content.name.replace('.mp3',''), kind: \"audio\", attrs: {audio_url: \"https://__YOUR_NETLIFY_SUBDOMAIN__.netlify.app/\" + $json.content.path, week_label: $('Encode MP3 for GitHub').item.json.week_label } }] }}" }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1808, -96],
+      "id": "00000000-0000-0000-0000-000000000010",
+      "name": "Log success to Supabase",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_WITH_YOUR_CRED_ID",
+          "name": "Supabase API"
+        }
+      },
+      "notes": "OPTIONAL: only runs if pipeline_logging.enabled=true in config.yml. Delete this node if you don't want skip/success logging."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Wed 7am trigger": {
+      "main": [[{ "node": "Fetch KB signals", "type": "main", "index": 0 }]]
+    },
+    "Fetch KB signals": {
+      "main": [[{ "node": "Filter & tier-score signals", "type": "main", "index": 0 }]]
+    },
+    "Filter & tier-score signals": {
+      "main": [[{ "node": "Quality gate", "type": "main", "index": 0 }]]
+    },
+    "Quality gate": {
+      "main": [
+        [{ "node": "Synthesize digest", "type": "main", "index": 0 }],
+        [{ "node": "Log skip to Supabase", "type": "main", "index": 0 }]
+      ]
+    },
+    "Synthesize digest": {
+      "main": [[{ "node": "Generate audio (ElevenLabs)", "type": "main", "index": 0 }]]
+    },
+    "Generate audio (ElevenLabs)": {
+      "main": [[{ "node": "Encode MP3 for GitHub", "type": "main", "index": 0 }]]
+    },
+    "Encode MP3 for GitHub": {
+      "main": [[{ "node": "Commit MP3 to feed repo", "type": "main", "index": 0 }]]
+    },
+    "Commit MP3 to feed repo": {
+      "main": [[{ "node": "Log success to Supabase", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}

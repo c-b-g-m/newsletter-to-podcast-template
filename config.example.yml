@@ -1,0 +1,115 @@
+# newsletter-to-podcast-template — single source of truth
+#
+# Copy this file to config.yml, then fill in your values.
+# Anywhere in this repo that references {{ PLACEHOLDER }} values comes from here.
+#
+# After filling in: see docs/setup.md for what to do with these values
+# (most are pasted into n8n nodes or used by the build_feed.py script).
+
+# -------- 1. Podcast metadata (shown in podcast apps) --------
+podcast:
+  title: "Your Weekly Digest"
+  description: "Weekly audio digest of newsletters you actually want to read."
+  author: "Your Name"
+  email: "you@example.com"
+  language: "en-us"
+  category: "Technology"   # https://podcasters.apple.com/support/1691-apple-podcasts-categories
+  copyright: "Your Name"
+
+# -------- 2. Deployment targets --------
+deployment:
+  # Becomes <subdomain>.netlify.app — must be globally unique
+  netlify_subdomain: "your-podcast-feed"
+  # Where the MP3s and index.xml live. Can be private.
+  github_owner: "your-github-username"
+  github_repo: "your-feed-repo"
+
+# -------- 3. Audio generation --------
+audio:
+  # https://elevenlabs.io/app/voice-library — pick one, paste the voice ID
+  elevenlabs_voice_id: "REPLACE_WITH_VOICE_ID"
+  elevenlabs_model: "eleven_turbo_v2_5"
+  elevenlabs_stability: 0.5
+  elevenlabs_similarity_boost: 0.75
+
+# -------- 4. Schedule --------
+schedule:
+  # Cron in n8n (uses standard 5-field cron). Default: Wed 7 AM.
+  cron_expression: "0 7 * * 3"
+  # IANA timezone used by the feed generator for pubDate. Match your cron.
+  timezone: "America/Chicago"
+  # Local time-of-day shown as pubDate (HH:MM, 24h).
+  publish_time_local: "07:00"
+
+# -------- 5. Synthesis (Anthropic) --------
+synthesis:
+  anthropic_model: "claude-opus-4-7"
+  max_tokens: 4096
+
+  # The output structure your digest follows. Add or remove clusters freely.
+  # Each cluster becomes a section in the spoken-format script.
+  topic_clusters:
+    - name: "Topic A"
+      description: "What this section focuses on (e.g., 'AI tooling and adoption')"
+      so_what_label: "so what for me"
+    - name: "Topic B"
+      description: "Another focus area"
+      so_what_label: "so what for me"
+    - name: "Personal"
+      description: "Career frameworks, leadership, positioning"
+      so_what_label: "so what for the personal brand"
+
+  # Your voice. Edit freely — this gets concatenated into the system prompt.
+  # See docs/personalize-prompt.md for examples.
+  voice_guide: |
+    Direct. No filler. Data-backed. Action-oriented. No qualifiers, no vague
+    generalities. Content must be measurable, actionable, connected to
+    strategic goals.
+
+  # Total target length in words. 1500-3000 is ~10-20 spoken minutes.
+  target_word_count_min: 1500
+  target_word_count_max: 3000
+
+# -------- 6. Signal source --------
+# Supabase variant ships fully working. For Obsidian / RSS / Notion / other,
+# see docs/signal-source-adapters.md — you (or your AI) will adapt the workflow.
+signal_source:
+  type: "supabase"   # supabase | obsidian | rss | notion | other
+
+  supabase:
+    project_url: "https://YOUR_PROJECT_REF.supabase.co"
+    # service_role key lives in n8n credentials, NOT in this file.
+    table: "content_items"
+    lookback_days: 7
+    limit: 40
+
+# -------- 7. Scoring / quality gate --------
+scoring:
+  # Trusted-voice tier patterns. Matched against the content's
+  # `trusted_voice`, `source_url`, and `title` fields (case-insensitive).
+  # T1 = always include; T2 = +0.2 boost; T3 = +0.1 boost.
+  tier_patterns:
+    t1:
+      - "example-must-read-newsletter"
+      - "another-must-include-source"
+    t2:
+      - "high-value-source"
+      - "another-strong-voice"
+    t3:
+      - "occasional-good-source"
+      - "filler-when-bigger-stuff-is-thin"
+
+  # Minimum number of qualifying signals to publish. Below this, the
+  # pipeline skips the week (logs a skip row if Supabase logging is on).
+  quality_gate_min_signals: 3
+
+  # Target episode count per week. T1 items always included; remaining
+  # slots filled by highest-scoring T2/T3.
+  target_signal_count: 8
+
+# -------- 8. Optional: pipeline logging --------
+# If enabled, every run writes a row to Supabase `pipeline_runs` with
+# status=succeeded or status=skipped. Useful for dashboards / observability.
+# Requires the supabase/schema.sql migration to be applied.
+pipeline_logging:
+  enabled: false
